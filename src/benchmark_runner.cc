@@ -48,6 +48,7 @@
 #include <utility>
 
 #include "check.h"
+#include "code_alignment.h"
 #include "colorprint.h"
 #include "commandlineflags.h"
 #include "complexity.h"
@@ -70,6 +71,8 @@ BM_DECLARE_int32(benchmark_repetitions);
 BM_DECLARE_bool(benchmark_report_aggregates_only);
 BM_DECLARE_bool(benchmark_display_aggregates_only);
 BM_DECLARE_string(benchmark_perf_counters);
+BM_DECLARE_int32(benchmark_code_alignment_layouts);
+BM_DECLARE_int32(benchmark_code_alignment_offset);
 
 namespace internal {
 
@@ -82,6 +85,20 @@ namespace {
 constexpr IterationCount kMaxIterations = 1000000000000;
 const double kDefaultMinTime =
     std::strtod(::benchmark::kDefaultMinTimeStr, /*p_end*/ nullptr);
+
+IterationCount ComputeMinRequiredCodeAlignmentIterations(
+    double budget, double seconds, IterationCount current_iters) {
+  const double safe_sec = std::max(seconds, 1e-9);
+  const double raw_min_req =
+      std::ceil((budget / safe_sec) * static_cast<double>(current_iters));
+  if (!(raw_min_req > 1.0)) {
+    return 1;
+  }
+  if (raw_min_req >= static_cast<double>(kMaxIterations)) {
+    return kMaxIterations;
+  }
+  return static_cast<IterationCount>(raw_min_req);
+}
 
 BenchmarkReporter::Run CreateRunReport(
     const benchmark::internal::BenchmarkInstance& b,
@@ -103,6 +120,9 @@ BenchmarkReporter::Run CreateRunReport(
   report.threads = b.threads();
   report.repetition_index = repetition_index;
   report.repetitions = repeats;
+  report.code_alignment_layouts =
+      static_cast<int64_t>(results.code_alignment_layouts);
+  report.code_alignment_offset = results.code_alignment_offset;
 
   if (report.skipped == 0u) {
     if (b.use_manual_time()) {
@@ -141,14 +161,16 @@ BenchmarkReporter::Run CreateRunReport(
 void RunInThread(const BenchmarkInstance* b, IterationCount iters,
                  int thread_id, ThreadManager* manager,
                  PerfCountersMeasurement* perf_counters_measurement,
-                 ProfilerManager* profiler_manager_) {
+                 ProfilerManager* profiler_manager_,
+                 const CodeAlignmentRunConfig* alignment_config = nullptr) {
   internal::ThreadTimer timer(
       b->measure_process_cpu_time()
           ? internal::ThreadTimer::CreateProcessCpuTime()
           : internal::ThreadTimer::Create());
 
   State st = b->Run(iters, thread_id, &timer, manager,
-                    perf_counters_measurement, profiler_manager_);
+                    perf_counters_measurement, profiler_manager_,
+                    /*memory_manager=*/nullptr, alignment_config);
   if (!(st.skipped() || st.iterations() >= st.max_iterations)) {
     st.SkipWithError(
         "The benchmark didn't run, nor was it explicitly skipped. Please call "
@@ -171,6 +193,32 @@ void RunInThread(const BenchmarkInstance* b, IterationCount iters,
                                     thread_complexity_n.value())
               : thread_complexity_n;
     }
+    const size_t st_range = CodeAlignmentStateAccess::range(st);
+    if (st_range > 0) {
+      results.code_alignment_range = st_range;
+      results.code_alignment_step = CodeAlignmentStateAccess::step(st);
+      if (results.code_alignment_seed == 0) {
+        results.code_alignment_seed = CodeAlignmentStateAccess::seed(st);
+      }
+      const size_t st_layouts = CodeAlignmentStateAccess::layouts_executed(st);
+      if (st_layouts > results.code_alignment_layouts) {
+        results.code_alignment_layouts = st_layouts;
+      }
+      const int64_t st_offset = CodeAlignmentStateAccess::offset(st);
+      if (st_offset >= 0) {
+        if (!results.code_alignment_offset_conflict) {
+          if (results.code_alignment_offset == -1) {
+            results.code_alignment_offset = st_offset;
+          } else if (results.code_alignment_offset != st_offset) {
+            results.code_alignment_offset = -1;
+            results.code_alignment_offset_conflict = true;
+          }
+        }
+      } else {
+        results.code_alignment_offset = -1;
+        results.code_alignment_offset_conflict = true;
+      }
+    }
     internal::Increment(&results.counters, st.counters);
   }
   manager->NotifyThreadComplete();
@@ -179,10 +227,10 @@ void RunInThread(const BenchmarkInstance* b, IterationCount iters,
 // Execute one thread of benchmark b for memory measurements.
 // Returns the collected MemoryManager::Result (zeroed if the run was skipped or
 // exited early).
-MemoryManager::Result RunInThreadMemory(const BenchmarkInstance* b,
-                                        IterationCount iters,
-                                        ThreadManager* manager,
-                                        MemoryManager* memory_manager_) {
+MemoryManager::Result RunInThreadMemory(
+    const BenchmarkInstance* b, IterationCount iters, ThreadManager* manager,
+    MemoryManager* memory_manager_,
+    const CodeAlignmentRunConfig* alignment_config = nullptr) {
   BM_CHECK(memory_manager_ != nullptr);
   internal::ThreadTimer timer(
       b->measure_process_cpu_time()
@@ -191,7 +239,8 @@ MemoryManager::Result RunInThreadMemory(const BenchmarkInstance* b,
 
   State st = b->Run(iters, /*thread_id=*/0, &timer, manager,
                     /*perf_counters_measurement=*/nullptr,
-                    /*profiler_manager=*/nullptr, memory_manager_);
+                    /*profiler_manager=*/nullptr, memory_manager_,
+                    alignment_config);
   MemoryManager::Result memory_result;
   // Discard partial or unstarted memory results if the memory pass skipped or
   // exited the loop early.
@@ -364,7 +413,8 @@ BenchmarkRunner::BenchmarkRunner(
   }
 }
 
-BenchmarkRunner::IterationResults BenchmarkRunner::DoNIterations() {
+BenchmarkRunner::IterationResults BenchmarkRunner::DoNIterations(
+    const CodeAlignmentRunConfig* alignment_config) {
   BM_VLOG(2) << "Running " << b.name().str() << " for " << iters << "\n";
 
   std::unique_ptr<internal::ThreadManager> manager;
@@ -372,7 +422,8 @@ BenchmarkRunner::IterationResults BenchmarkRunner::DoNIterations() {
 
   thread_runner->RunThreads([&](int thread_idx) {
     RunInThread(&b, iters, thread_idx, manager.get(),
-                perf_counters_measurement_ptr, /*profiler_manager=*/nullptr);
+                perf_counters_measurement_ptr, /*profiler_manager=*/nullptr,
+                alignment_config);
   });
 
   IterationResults i;
@@ -468,11 +519,48 @@ void BenchmarkRunner::RunWarmUp() {
   // wrong guess since the warmup loops might be considerably slower (e.g
   // because of caching effects).
   const IterationCount i_backup = iters;
+  size_t warmup_target_layouts = 0;
 
   for (;;) {
+    CodeAlignmentRunConfig config;
+    config.seed = code_alignment_base_seed;
+    config.epoch_start = code_alignment_epoch_start;
+    config.repetition_index = code_alignment_calibration_pass++;
+    if (code_alignment_num_layouts == 0) {
+      config.force_single_layout = true;
+      config.layouts_requested = 1;
+    } else {
+      config.layouts_requested = ComputeCalibrationCodeAlignmentLayouts(
+          warmup_target_layouts, iters, code_alignment_min_batch_iters);
+    }
+
     b.Setup();
-    i_warmup = DoNIterations();
+    i_warmup = DoNIterations(&config);
     b.Teardown();
+
+    if (code_alignment_base_seed == 0 &&
+        i_warmup.results.code_alignment_seed != 0) {
+      code_alignment_base_seed = i_warmup.results.code_alignment_seed;
+    }
+    if (code_alignment_num_layouts == 0 &&
+        i_warmup.results.code_alignment_range > 0) {
+      code_alignment_num_layouts = i_warmup.results.code_alignment_range /
+                                   i_warmup.results.code_alignment_step;
+      code_alignment_min_batch_iters = std::max<IterationCount>(1, i_warmup.iters);
+    }
+    if (code_alignment_num_layouts > 0) {
+      const double per_thread_budget =
+          GetMinTimeToApply() / static_cast<double>(b.threads());
+      const double batches = std::max(
+          1.0, static_cast<double>(i_warmup.iters) /
+                   static_cast<double>(code_alignment_min_batch_iters));
+      const double per_thread_batch_time =
+          (i_warmup.seconds / static_cast<double>(b.threads())) / batches;
+      warmup_target_layouts = ComputeTargetCodeAlignmentLayouts(
+          per_thread_budget, per_thread_batch_time, code_alignment_num_layouts,
+          FLAGS_benchmark_code_alignment_layouts,
+          FLAGS_benchmark_code_alignment_offset);
+    }
 
     const bool finish = ShouldReportIterationResults(i_warmup);
 
@@ -495,23 +583,32 @@ void BenchmarkRunner::RunWarmUp() {
 
 MemoryManager::Result BenchmarkRunner::RunMemoryManager(
     IterationCount memory_iterations) {
+  CodeAlignmentRunConfig config;
+  config.seed = code_alignment_base_seed;
+  config.epoch_start = code_alignment_epoch_start;
+  config.repetition_index = static_cast<size_t>(num_repetitions_done);
+  config.force_single_layout = true;
+  config.layouts_requested = 1;
+
   std::unique_ptr<internal::ThreadManager> manager;
   manager.reset(new internal::ThreadManager(1));
   b.Setup();
-  const MemoryManager::Result memory_result =
-      RunInThreadMemory(&b, memory_iterations, manager.get(), memory_manager);
+  const MemoryManager::Result memory_result = RunInThreadMemory(
+      &b, memory_iterations, manager.get(), memory_manager, &config);
   manager.reset();
   b.Teardown();
   return memory_result;
 }
 
-void BenchmarkRunner::RunProfilerManager(IterationCount profile_iterations) {
+void BenchmarkRunner::RunProfilerManager(
+    IterationCount profile_iterations,
+    const CodeAlignmentRunConfig* alignment_config) {
   std::unique_ptr<internal::ThreadManager> manager;
   manager.reset(new internal::ThreadManager(1));
   b.Setup();
   RunInThread(&b, profile_iterations, 0, manager.get(),
               /*perf_counters_measurement_ptr=*/nullptr,
-              /*profiler_manager=*/profiler_manager);
+              /*profiler_manager=*/profiler_manager, alignment_config);
   manager.reset();
   b.Teardown();
 }
@@ -522,15 +619,16 @@ void BenchmarkRunner::DoOneRepetition() {
   const bool is_the_first_repetition = num_repetitions_done == 0;
 
   // In case a warmup phase is requested by the benchmark, run it now.
-  // After running the warmup phase the BenchmarkRunner should be in a state as
-  // this warmup never happened except the fact that warmup_done is set. Every
-  // other manipulation of the BenchmarkRunner instance would be a bug! Please
-  // fix it.
+  // Warmup restores `iters` and leaves runner state ready for repetition 0
+  // (retaining any discovered code-alignment layout count / base seed).
   if (!warmup_done) {
     RunWarmUp();
   }
 
   IterationResults i;
+  CodeAlignmentRunConfig final_run_config;
+  bool next_pass_full_layouts = false;
+  bool did_final_layout_transition = false;
   // We *may* be gradually increasing the length (iteration count)
   // of the benchmark until we decide the results are significant.
   // And once we do, we report those last results and exit.
@@ -538,30 +636,156 @@ void BenchmarkRunner::DoOneRepetition() {
   // is *only* calculated for the *first* repetition, and other repetitions
   // simply use that precomputed iteration count.
   for (;;) {
+    CodeAlignmentRunConfig config;
+    config.seed = code_alignment_base_seed;
+    config.epoch_start = code_alignment_epoch_start;
+
+    if (FLAGS_benchmark_dry_run) {
+      config.force_single_layout = true;
+      config.layouts_requested = 1;
+      config.repetition_index = static_cast<size_t>(num_repetitions_done);
+    } else if (has_explicit_iteration_count) {
+      config.layouts_requested = code_alignment_target_layouts;
+      config.repetition_index = static_cast<size_t>(num_repetitions_done);
+    } else if (!is_the_first_repetition) {
+      config.layouts_requested = code_alignment_target_layouts;
+      config.repetition_index = static_cast<size_t>(num_repetitions_done);
+    } else if (code_alignment_num_layouts == 0) {
+      // Initial 1-iteration probe (discovers whether the benchmark uses
+      // RunWithCodeAlignment and measures atomic iteration/batch duration).
+      config.force_single_layout = true;
+      config.layouts_requested = 1;
+      config.repetition_index = code_alignment_calibration_pass++;
+    } else if (next_pass_full_layouts || did_final_layout_transition) {
+      config.layouts_requested = code_alignment_target_layouts;
+      config.repetition_index = static_cast<size_t>(num_repetitions_done);
+    } else {
+      // Intermediate calibration ramp-up over a covering partial set of
+      // layouts so PredictNumItersNeeded reflects realistic multi-layout speed.
+      config.layouts_requested = ComputeCalibrationCodeAlignmentLayouts(
+          code_alignment_target_layouts, iters, code_alignment_min_batch_iters);
+      config.repetition_index = code_alignment_calibration_pass++;
+    }
+
     b.Setup();
-    i = DoNIterations();
+    i = DoNIterations(&config);
     b.Teardown();
+    final_run_config = config;
+
+    if (code_alignment_base_seed == 0 && i.results.code_alignment_seed != 0) {
+      code_alignment_base_seed = i.results.code_alignment_seed;
+      final_run_config.seed = code_alignment_base_seed;
+    }
+
+    if (is_the_first_repetition && !FLAGS_benchmark_dry_run) {
+      if (code_alignment_num_layouts == 0 &&
+          i.results.code_alignment_range > 0) {
+        code_alignment_num_layouts =
+            i.results.code_alignment_range / i.results.code_alignment_step;
+        code_alignment_min_batch_iters = std::max<IterationCount>(1, i.iters);
+      }
+      if (code_alignment_num_layouts > 0) {
+        if (has_explicit_iteration_count) {
+          code_alignment_target_layouts =
+              std::max<size_t>(1, i.results.code_alignment_layouts);
+        } else if (!did_final_layout_transition) {
+          const double per_thread_budget =
+              GetMinTimeToApply() / static_cast<double>(b.threads());
+          const double batches = std::max(
+              1.0, static_cast<double>(i.iters) /
+                       static_cast<double>(code_alignment_min_batch_iters));
+          const double per_thread_batch_time =
+              (i.seconds / static_cast<double>(b.threads())) / batches;
+          code_alignment_target_layouts = ComputeTargetCodeAlignmentLayouts(
+              per_thread_budget, per_thread_batch_time,
+              code_alignment_num_layouts,
+              FLAGS_benchmark_code_alignment_layouts,
+              FLAGS_benchmark_code_alignment_offset);
+        }
+      }
+    }
 
     // Do we consider the results to be significant?
     // If we are doing repetitions, and the first repetition was already done,
     // it has calculated the correct iteration time, so we have run that very
     // iteration count just now. No need to calculate anything. Just report.
     // Else, the normal rules apply.
-    const bool results_are_significant = !is_the_first_repetition ||
-                                         has_explicit_iteration_count ||
-                                         ShouldReportIterationResults(i);
+    const bool forced_layouts =
+        (FLAGS_benchmark_code_alignment_layouts > 0 &&
+         FLAGS_benchmark_code_alignment_offset < 0);
+    const bool hard_stop_layout =
+        (i.results.skipped_ != 0u) || FLAGS_benchmark_dry_run ||
+        i.iters >= kMaxIterations ||
+        (!forced_layouts &&
+         (i.results.real_time_used >= 5 * GetMinTimeToApply()) &&
+         !b.use_manual_time());
+    const bool base_significant = !is_the_first_repetition ||
+                                  has_explicit_iteration_count ||
+                                  ShouldReportIterationResults(i);
+    const bool need_full_layout_pass =
+        is_the_first_repetition && !has_explicit_iteration_count &&
+        !hard_stop_layout && !did_final_layout_transition &&
+        (code_alignment_num_layouts > 0) &&
+        (code_alignment_target_layouts > 1) &&
+        (i.results.code_alignment_layouts < code_alignment_target_layouts);
+
     // Good, let's report them!
-    if (results_are_significant) {
+    if (base_significant && !need_full_layout_pass) {
+      if (is_the_first_repetition && !FLAGS_benchmark_dry_run &&
+          code_alignment_num_layouts > 0) {
+        // Freeze the layout count that Repetition 0 actually executed and
+        // accepted so subsequent repetitions replay the exact same layout
+        // count for the frozen iteration count (even if timing slowed down
+        // during the accepted pass or hit a hard stop).
+        code_alignment_target_layouts =
+            std::max<size_t>(1, i.results.code_alignment_layouts);
+        final_run_config.layouts_requested = code_alignment_target_layouts;
+      }
       break;
+    }
+
+    if (base_significant && need_full_layout_pass) {
+      // A calibration ramp pass already cleared min_time (or forced layouts
+      // exceeded the probe iteration count) before running at full target
+      // layouts. Re-run once at full target layouts.
+      did_final_layout_transition = true;
+      const IterationCount min_req = ComputeMinRequiredCodeAlignmentIterations(
+          GetMinTimeToApply(), i.seconds, i.iters);
+      iters = ChooseAlignedIterations(
+          i.iters, min_req,
+          /*min_exclusive_iters=*/0, code_alignment_target_layouts,
+          code_alignment_min_batch_iters, kMaxIterations);
+      continue;
     }
 
     // Nope, bad iteration. Let's re-estimate the hopefully-sufficient
     // iteration count, and run the benchmark again...
 
-    iters = PredictNumItersNeeded(i);
-    assert(iters > i.iters &&
+    const IterationCount next_iters = PredictNumItersNeeded(i);
+    assert(next_iters > i.iters &&
            "if we did more iterations than we want to do the next time, "
            "then we should have accepted the current iteration run.");
+
+    if (code_alignment_num_layouts > 0) {
+      const double budget = GetMinTimeToApply();
+      // Decide per-pass (without latching) whether the next pass is expected
+      // to reach the measurement target, so a transient cold-start spike on
+      // an early probe cannot permanently lock `code_alignment_target_layouts`.
+      next_pass_full_layouts =
+          ((i.seconds / budget) > 0.1 || i.seconds * 10.0 >= 0.5 * budget);
+      if (next_pass_full_layouts || did_final_layout_transition) {
+        const IterationCount min_req =
+            ComputeMinRequiredCodeAlignmentIterations(budget, i.seconds,
+                                                      i.iters);
+        iters = ChooseAlignedIterations(
+            next_iters, min_req, i.iters, code_alignment_target_layouts,
+            code_alignment_min_batch_iters, kMaxIterations);
+      } else {
+        iters = next_iters;
+      }
+    } else {
+      iters = next_iters;
+    }
   }
 
   // Produce memory measurements if requested.
@@ -579,7 +803,7 @@ void BenchmarkRunner::DoOneRepetition() {
     // We want to externally profile the benchmark for the same number of
     // iterations because, for example, if we're tracing the benchmark then we
     // want trace data to reasonably match PMU data.
-    RunProfilerManager(iters);
+    RunProfilerManager(iters, &final_run_config);
   }
 
   // Ok, now actually report.
@@ -594,6 +818,11 @@ void BenchmarkRunner::DoOneRepetition() {
   }
 
   run_results.non_aggregates.push_back(report);
+
+  if (code_alignment_num_layouts > 0) {
+    code_alignment_epoch_start +=
+        std::max<size_t>(1, i.results.code_alignment_layouts);
+  }
 
   ++num_repetitions_done;
 }

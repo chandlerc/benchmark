@@ -31,6 +31,8 @@ TEST_MSVC_OPTS = [
 # Some of the issues with DoNotOptimize only occur when optimization is enabled
 PER_SRC_COPTS = {
     "donotoptimize_test.cc": ["-O3"],
+    "code_alignment_gtest.cc": ["-O2"],
+    "code_alignment_runtime_test.cc": ["-O3"],
 }
 
 TEST_ARGS = ["--benchmark_min_time=0.01s"]
@@ -47,6 +49,7 @@ PER_SRC_TEST_ARGS = {
     "perf_counters_test.cc": ["--benchmark_perf_counters=CYCLES,INSTRUCTIONS"],
     "user_counters_test.cc": ["--benchmark_min_time=0.2s"],
     "user_counters_threads_test.cc": ["--benchmark_min_time=0.2s"],
+    "code_alignment_runtime_test.cc": ["--benchmark_min_time=0.1s"],
 }
 
 cc_library(
@@ -113,6 +116,38 @@ cc_library(
         ],
     )
 ]
+
+cc_test(
+    name = "code_alignment_runtime_o2_test",
+    size = "small",
+    srcs = ["code_alignment_runtime_test.cc"],
+    args = TEST_ARGS + ["--benchmark_min_time=0.1s"],
+    copts = select({
+        "//:windows": TEST_MSVC_OPTS,
+        "//conditions:default": TEST_COPTS + ["-O2"],
+    }),
+    deps = [
+        ":output_test_helper",
+        "//:benchmark",
+        "//:benchmark_internal_headers",
+    ],
+)
+
+cc_test(
+    name = "code_alignment_runtime_os_test",
+    size = "small",
+    srcs = ["code_alignment_runtime_test.cc"],
+    args = TEST_ARGS + ["--benchmark_min_time=0.1s"],
+    copts = select({
+        "//:windows": TEST_MSVC_OPTS,
+        "//conditions:default": TEST_COPTS + ["-Os"],
+    }),
+    deps = [
+        ":output_test_helper",
+        "//:benchmark",
+        "//:benchmark_internal_headers",
+    ],
+)
 
 cc_test(
     name = "cxx11_test",

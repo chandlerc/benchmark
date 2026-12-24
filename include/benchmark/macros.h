@@ -43,11 +43,40 @@
 
 #if defined(__GNUC__) || defined(__clang__)
 #define BENCHMARK_ALWAYS_INLINE __attribute__((always_inline))
+#define BENCHMARK_NOINLINE __attribute__((noinline))
+#define BENCHMARK_ALIGNED(n) __attribute__((aligned(n)))
 #elif defined(_MSC_VER) && !defined(__clang__)
 #define BENCHMARK_ALWAYS_INLINE __forceinline
+#define BENCHMARK_NOINLINE __declspec(noinline)
+#define BENCHMARK_ALIGNED(n)
 #define __func__ __FUNCTION__
 #else
 #define BENCHMARK_ALWAYS_INLINE
+#define BENCHMARK_NOINLINE
+#define BENCHMARK_ALIGNED(n)
+#endif
+
+#if defined(__clang__) && defined(__has_cpp_attribute)
+#if __has_cpp_attribute(clang::always_inline)
+#define BENCHMARK_CALL_ALWAYS_INLINE [[clang::always_inline]]
+#endif
+#endif
+#ifndef BENCHMARK_CALL_ALWAYS_INLINE
+#define BENCHMARK_CALL_ALWAYS_INLINE
+#endif
+
+// Portable always-inline attribute for lambdas passed to
+// RunWithCodeAlignment / RegisterCodeAlignedBenchmark (e.g.
+// `[&]() BENCHMARK_LAMBDA_ALWAYS_INLINE { ... }`). GCC lacks Clang's call-site
+// `[[clang::always_inline]]` and at -O2/-Og/-Os/-Oz may decline to inline
+// moderate loop lambdas into every aligned copy; on Clang (which enforces
+// call-site inlining via BENCHMARK_CALL_ALWAYS_INLINE) and MSVC, this expands
+// to empty so it is portable across compilers (including on `mutable` lambdas).
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__NVCC__) && \
+    !defined(__NVCOMPILER)
+#define BENCHMARK_LAMBDA_ALWAYS_INLINE __attribute__((always_inline))
+#else
+#define BENCHMARK_LAMBDA_ALWAYS_INLINE
 #endif
 
 #define BENCHMARK_INTERNAL_TOSTRING2(x) #x

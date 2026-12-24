@@ -16,6 +16,7 @@
 #define BENCHMARK_REGISTRATION_H_
 
 #include "benchmark/benchmark_api.h"
+#include "benchmark/code_alignment.h"
 #include "benchmark/macros.h"
 
 #if defined(__clang__)
@@ -218,6 +219,43 @@ BENCHMARK_RESTORE_COUNTER_WARNING
       BaseClass, Method, BENCHMARK_PRIVATE_NAME(BaseClass##Method), \
       __VA_ARGS__)                                                  \
   BENCHMARK_RESTORE_COUNTER_WARNING
+
+#define BENCHMARK_PRIVATE_DECLARE_CODE_ALIGNED_F(BaseClass, Method)          \
+  class BaseClass##_##Method##_Benchmark : public BaseClass {                \
+   public:                                                                   \
+    BaseClass##_##Method##_Benchmark() {                                     \
+      this->SetName(#BaseClass "/" #Method);                                 \
+    }                                                                        \
+                                                                             \
+   protected:                                                                \
+    void BenchmarkCase(::benchmark::State& benchmark_state_) override {      \
+      struct BenchmarkLoopRunner_ {                                          \
+        BaseClass##_##Method##_Benchmark* self_;                             \
+        ::benchmark::State& state_;                                          \
+        inline BENCHMARK_ALWAYS_INLINE void operator()() const {             \
+          BENCHMARK_CALL_ALWAYS_INLINE self_->BenchmarkCaseImpl_(state_);    \
+        }                                                                    \
+      };                                                                     \
+      BenchmarkLoopRunner_ benchmark_runner_ = {this, benchmark_state_};     \
+      ::benchmark::RunWithCodeAlignment(benchmark_state_,                    \
+                                        benchmark_runner_);                  \
+    }                                                                        \
+                                                                             \
+   private:                                                                  \
+    inline BENCHMARK_ALWAYS_INLINE void BenchmarkCaseImpl_(                  \
+        ::benchmark::State&);                                                \
+  };
+
+#define BENCHMARK_DEFINE_CODE_ALIGNED_F(BaseClass, Method)               \
+  BENCHMARK_PRIVATE_DECLARE_CODE_ALIGNED_F(BaseClass, Method)            \
+  inline void BENCHMARK_PRIVATE_CONCAT_NAME(BaseClass,                   \
+                                            Method)::BenchmarkCaseImpl_
+
+#define BENCHMARK_CODE_ALIGNED_F(BaseClass, Method)                      \
+  BENCHMARK_PRIVATE_DECLARE_CODE_ALIGNED_F(BaseClass, Method)            \
+  BENCHMARK_REGISTER_F(BaseClass, Method);                               \
+  inline void BENCHMARK_PRIVATE_CONCAT_NAME(BaseClass,                   \
+                                            Method)::BenchmarkCaseImpl_
 
 #define BENCHMARK_F(BaseClass, Method)           \
   BENCHMARK_PRIVATE_DECLARE_F(BaseClass, Method) \

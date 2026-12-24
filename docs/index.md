@@ -2,6 +2,7 @@
 
 * [Assembly Tests](AssemblyTests.md)
 * [Bazel](bazel.md)
+* [Code Layout Alignment Sweeping](code_alignment.md)
 * [Dependencies](dependencies.md)
 * [Perf Counters](perf_counters.md)
 * [Platform Specific Build Instructions](platform_specific_build_instructions.md)

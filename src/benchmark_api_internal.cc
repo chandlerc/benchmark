@@ -93,10 +93,11 @@ State BenchmarkInstance::Run(
     IterationCount iters, int thread_id, internal::ThreadTimer* timer,
     internal::ThreadManager* manager,
     internal::PerfCountersMeasurement* perf_counters_measurement,
-    ProfilerManager* profiler_manager, MemoryManager* memory_manager) const {
+    ProfilerManager* profiler_manager, MemoryManager* memory_manager,
+    const internal::CodeAlignmentRunConfig* code_alignment_config) const {
   State st(name_.function_name, iters, args_, thread_id, threads_, timer,
            manager, perf_counters_measurement, profiler_manager,
-           memory_manager);
+           memory_manager, code_alignment_config);
   benchmark_.Run(st);
   // Ensure MemoryManager::Stop() and ProfilerManager::BeforeTeardownStop() run
   // even if the benchmark exited the loop early (e.g. via break/return) without

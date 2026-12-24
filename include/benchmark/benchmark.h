@@ -17,6 +17,7 @@
 
 // IWYU pragma: begin_exports
 #include "benchmark/benchmark_api.h"
+#include "benchmark/code_alignment.h"
 #include "benchmark/counter.h"
 #include "benchmark/macros.h"
 #include "benchmark/managers.h"

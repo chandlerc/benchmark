@@ -288,6 +288,17 @@ void JSONReporter::PrintRunData(Run const& run) {
   if (run.run_type != BenchmarkReporter::Run::RT_Aggregate) {
     out << indent << FormatKV("repetition_index", run.repetition_index)
         << ",\n";
+    if (run.code_alignment_layouts > 0) {
+      out << indent
+          << FormatKV("code_alignment_layouts", run.code_alignment_layouts)
+          << ",\n";
+      if (run.code_alignment_layouts == 1 &&
+          run.code_alignment_offset != BenchmarkReporter::Run::no_code_alignment) {
+        out << indent
+            << FormatKV("code_alignment_offset", run.code_alignment_offset)
+            << ",\n";
+      }
+    }
   }
   out << indent << FormatKV("threads", run.threads) << ",\n";
   if (run.run_type == BenchmarkReporter::Run::RT_Aggregate) {

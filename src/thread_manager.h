@@ -35,12 +35,31 @@ class ThreadManager {
     internal::Skipped skipped_ = internal::NotSkipped;
     UserCounters counters;
     MemoryManager::Result memory_result;
+    size_t code_alignment_range = 0;
+    size_t code_alignment_step = 0;
+    size_t code_alignment_layouts = 0;
+    int64_t code_alignment_offset = -1;
+    uint64_t code_alignment_seed = 0;
+    bool code_alignment_offset_conflict = false;
   };
   GUARDED_BY(GetBenchmarkMutex()) Result results;
+
+  uint64_t GetOrInitCodeAlignmentSeed(uint64_t initial_seed,
+                                      uint64_t (*make_seed)()) {
+    if (initial_seed != 0) {
+      return initial_seed;
+    }
+    MutexLock l(benchmark_mutex_);
+    if (shared_code_alignment_seed_ == 0) {
+      shared_code_alignment_seed_ = make_seed();
+    }
+    return shared_code_alignment_seed_;
+  }
 
  private:
   mutable Mutex benchmark_mutex_;
   Barrier start_stop_barrier_;
+  GUARDED_BY(benchmark_mutex_) uint64_t shared_code_alignment_seed_ = 0;
 };
 
 }  // namespace internal

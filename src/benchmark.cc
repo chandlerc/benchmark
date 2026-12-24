@@ -58,6 +58,7 @@
 #include <utility>
 
 #include "check.h"
+#include "code_alignment.h"
 #include "colorprint.h"
 #include "commandlineflags.h"
 #include "complexity.h"
@@ -161,6 +162,18 @@ BM_DEFINE_kvpairs(benchmark_context, {});
 // Valid values are 'ns', 'us', 'ms' or 's'
 BM_DEFINE_string(benchmark_time_unit, "");
 
+// Override the number of code-alignment layouts executed per repetition for
+// benchmarks using RunWithCodeAlignment (0 = adapt automatically to min_time).
+BM_DEFINE_int32(benchmark_code_alignment_layouts, 0);
+
+// Pin benchmarks using RunWithCodeAlignment to a single byte offset within
+// [0, range) (-1 = unset, sweep layouts automatically).
+BM_DEFINE_int32(benchmark_code_alignment_offset, -1);
+
+// Optional deterministic seed (> 0) for code-alignment layout ordering
+// (0 = randomly seeded via std::random_device).
+BM_DEFINE_int32(benchmark_code_alignment_seed, 0);
+
 // The level of verbose logging to output
 BM_DEFINE_int32(v, 0);
 
@@ -193,13 +206,16 @@ State::State(std::string name, IterationCount max_iters,
              const std::vector<int64_t>& ranges, int thread_i, int n_threads,
              internal::ThreadTimer* timer, internal::ThreadManager* manager,
              internal::PerfCountersMeasurement* perf_counters_measurement,
-             ProfilerManager* profiler_manager, MemoryManager* memory_manager)
+             ProfilerManager* profiler_manager, MemoryManager* memory_manager,
+             const internal::CodeAlignmentRunConfig* code_alignment_config)
     : total_iterations_(0),
       batch_leftover_(0),
       max_iterations(max_iters),
       started_(false),
       finished_(false),
       skipped_(internal::NotSkipped),
+      segment_iterations_(max_iters),
+      completed_segment_iterations_(0),
       range_(ranges),
       name_(std::move(name)),
       thread_index_(thread_i),
@@ -210,7 +226,33 @@ State::State(std::string name, IterationCount max_iters,
       profiler_manager_(profiler_manager),
       memory_manager_(memory_manager),
       memory_manager_active_(false),
-      profiler_manager_active_(false) {
+      profiler_manager_active_(false),
+      code_alignment_range_(0),
+      code_alignment_step_(0),
+      code_alignment_layouts_requested_(
+          code_alignment_config != nullptr
+              ? code_alignment_config->layouts_requested
+              : 0),
+      code_alignment_layouts_executed_(0),
+      code_alignment_offset_(-1),
+      code_alignment_seed_(
+          code_alignment_config != nullptr ? code_alignment_config->seed : 0),
+      code_alignment_epoch_start_(
+          code_alignment_config != nullptr ? code_alignment_config->epoch_start
+                                           : 0),
+      code_alignment_repetition_index_(
+          code_alignment_config != nullptr
+              ? code_alignment_config->repetition_index
+              : 0),
+      current_segment_(0),
+      total_segments_(1),
+      code_alignment_force_single_layout_(
+          code_alignment_config != nullptr &&
+          code_alignment_config->force_single_layout),
+      code_alignment_used_(false),
+      in_code_alignment_segments_(false),
+      alignment_barrier_entered_(false),
+      code_alignment_paused_between_segments_(false) {
   BM_CHECK(max_iterations != 0) << "At least one iteration must be run";
   BM_CHECK_LT(thread_index_, threads_)
       << "thread_index must be less than threads";
@@ -349,7 +391,31 @@ void State::SetLabel(const std::string& label) {
 void State::StartKeepRunning() {
   BM_CHECK(!started_ && !finished_);
   started_ = true;
-  total_iterations_ = skipped() ? 0 : max_iterations;
+  total_iterations_ = skipped() ? 0 : segment_iterations_;
+  if (in_code_alignment_segments_) {
+    if (current_segment_ == 0) {
+      code_alignment_paused_between_segments_ = false;
+      StartProfilerManager();
+      manager_->StartStopBarrier();
+      alignment_barrier_entered_ = true;
+      if (!skipped()) {
+        ResumeTiming();
+        StartMemoryManager();
+      }
+    } else if (!skipped() && code_alignment_paused_between_segments_) {
+      code_alignment_paused_between_segments_ = false;
+      // Single-threaded runs pause/resume both timer and perf counters across
+      // layout switches. Multi-threaded runs share one PerfCountersMeasurement
+      // object, so intermediate unsynchronized segment switches touch only the
+      // per-thread timer to avoid clobbering shared PMU baselines.
+      if (threads_ == 1) {
+        ResumeTiming();
+      } else {
+        timer_->StartTimer();
+      }
+    }
+    return;
+  }
   StartProfilerManager();
   manager_->StartStopBarrier();
   if (!skipped()) {
@@ -360,6 +426,33 @@ void State::StartKeepRunning() {
 
 void State::FinishKeepRunning() {
   BM_CHECK(started_ && (!finished_ || skipped()));
+  if (in_code_alignment_segments_) {
+    const IterationCount seg_done = segment_iterations_ + batch_leftover_;
+    const bool is_final_segment =
+        (current_segment_ + 1 >= total_segments_) ||
+        (seg_done >= max_iterations - completed_segment_iterations_);
+    code_alignment_paused_between_segments_ = false;
+    if (!skipped()) {
+      // Stop MemoryManager on the final segment before post-loop destructors
+      // inside the callable run, preserving issue #2149 ordering.
+      if (is_final_segment && memory_manager_active_) {
+        StopMemoryManager();
+      }
+      if (timer_->running()) {
+        if (threads_ == 1 || is_final_segment) {
+          PauseTiming();
+        } else {
+          timer_->StopTimer();
+        }
+        if (!is_final_segment) {
+          code_alignment_paused_between_segments_ = true;
+        }
+      }
+    }
+    total_iterations_ = 0;
+    finished_ = true;
+    return;
+  }
   if (!skipped()) {
     StopMemoryManager();
     if (timer_->running()) {
@@ -810,6 +903,12 @@ void ParseCommandLineFlags(int* argc, char** argv) {
                           &FLAGS_benchmark_context) ||
         ParseStringFlag(argv[i], "benchmark_time_unit",
                         &FLAGS_benchmark_time_unit) ||
+        ParseInt32Flag(argv[i], "benchmark_code_alignment_layouts",
+                       &FLAGS_benchmark_code_alignment_layouts) ||
+        ParseInt32Flag(argv[i], "benchmark_code_alignment_offset",
+                       &FLAGS_benchmark_code_alignment_offset) ||
+        ParseInt32Flag(argv[i], "benchmark_code_alignment_seed",
+                       &FLAGS_benchmark_code_alignment_seed) ||
         ParseInt32Flag(argv[i], "v", &FLAGS_v)) {
       for (int j = i; j != *argc - 1; ++j) {
         argv[j] = argv[j + 1];
@@ -828,6 +927,18 @@ void ParseCommandLineFlags(int* argc, char** argv) {
     }
   }
   SetDefaultTimeUnitFromFlag(FLAGS_benchmark_time_unit);
+  if (FLAGS_benchmark_code_alignment_layouts < 0 ||
+      (FLAGS_benchmark_code_alignment_layouts > 0 &&
+       (FLAGS_benchmark_code_alignment_layouts &
+        (FLAGS_benchmark_code_alignment_layouts - 1)) != 0)) {
+    std::cerr << "--benchmark_code_alignment_layouts must be 0 (auto) or a "
+                 "positive power of two.\n";
+    PrintUsageAndExit();
+  }
+  if (FLAGS_benchmark_code_alignment_offset < -1 ||
+      FLAGS_benchmark_code_alignment_seed < 0) {
+    PrintUsageAndExit();
+  }
   if (FLAGS_benchmark_color.empty()) {
     PrintUsageAndExit();
   }
@@ -1007,6 +1118,9 @@ void PrintDefaultHelp() {
 #endif
           "          [--benchmark_context=<key>=<value>,...]\n"
           "          [--benchmark_time_unit={ns|us|ms|s}]\n"
+          "          [--benchmark_code_alignment_layouts=<num_layouts>]\n"
+          "          [--benchmark_code_alignment_offset=<byte_offset>]\n"
+          "          [--benchmark_code_alignment_seed=<seed>]\n"
           "          [--v=<verbosity>]\n");
 }
 

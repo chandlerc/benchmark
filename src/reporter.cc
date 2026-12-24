@@ -113,6 +113,8 @@ void BenchmarkReporter::PrintBasicContext(std::ostream* out,
 // No initializer because it's already initialized to NULL.
 const char* BenchmarkReporter::Context::executable_name;
 
+const int64_t BenchmarkReporter::Run::no_code_alignment;
+
 BenchmarkReporter::Context::Context()
     : cpu_info(CPUInfo::Get()), sys_info(SystemInfo::Get()) {}
 

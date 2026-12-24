@@ -154,6 +154,29 @@ if (BENCHMARK_HAS_O3_FLAG)
 endif()
 benchmark_add_test(NAME donotoptimize_test COMMAND donotoptimize_test --benchmark_min_time=0.01s)
 
+check_cxx_compiler_flag(-O2 BENCHMARK_HAS_O2_FLAG)
+check_cxx_compiler_flag(-Os BENCHMARK_HAS_OS_FLAG)
+
+compile_benchmark_test(code_alignment_runtime_test)
+if (BENCHMARK_HAS_O3_FLAG)
+  set_target_properties(code_alignment_runtime_test PROPERTIES COMPILE_FLAGS "-O3")
+endif()
+benchmark_add_test(NAME code_alignment_runtime_test COMMAND code_alignment_runtime_test --benchmark_min_time=0.1s)
+
+add_executable(code_alignment_runtime_o2_test code_alignment_runtime_test.cc)
+target_link_libraries(code_alignment_runtime_o2_test benchmark::benchmark ${CMAKE_THREAD_LIBS_INIT})
+if (NOT MSVC AND BENCHMARK_HAS_O2_FLAG)
+  set_target_properties(code_alignment_runtime_o2_test PROPERTIES COMPILE_FLAGS "-O2")
+endif()
+benchmark_add_test(NAME code_alignment_runtime_o2_test COMMAND code_alignment_runtime_o2_test --benchmark_min_time=0.1s)
+
+add_executable(code_alignment_runtime_os_test code_alignment_runtime_test.cc)
+target_link_libraries(code_alignment_runtime_os_test benchmark::benchmark ${CMAKE_THREAD_LIBS_INIT})
+if (NOT MSVC AND BENCHMARK_HAS_OS_FLAG)
+  set_target_properties(code_alignment_runtime_os_test PROPERTIES COMPILE_FLAGS "-Os")
+endif()
+benchmark_add_test(NAME code_alignment_runtime_os_test COMMAND code_alignment_runtime_os_test --benchmark_min_time=0.1s)
+
 compile_benchmark_test(fixture_test)
 benchmark_add_test(NAME fixture_test COMMAND fixture_test --benchmark_min_time=0.01s)
 
@@ -266,6 +289,10 @@ if (BENCHMARK_ENABLE_GTEST_TESTS)
   add_gtest(memory_results_gtest)
   add_gtest(memory_manager_iterations_gtest)
   add_gtest(memory_manager_ordering_gtest)
+  add_gtest(code_alignment_gtest)
+  if (NOT MSVC AND BENCHMARK_HAS_O2_FLAG)
+    set_target_properties(code_alignment_gtest PROPERTIES COMPILE_FLAGS "-O2")
+  endif()
 endif(BENCHMARK_ENABLE_GTEST_TESTS)
 
 ###############################################################################
@@ -280,6 +307,7 @@ if (BENCHMARK_ENABLE_ASSEMBLY_TESTS)
   add_filecheck_test(donotoptimize_assembly_test)
   add_filecheck_test(state_assembly_test)
   add_filecheck_test(clobber_memory_assembly_test)
+  add_filecheck_test(code_alignment_assembly_test)
 endif()
 
 

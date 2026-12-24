@@ -46,6 +46,8 @@
 
 [Random Interleaving](random_interleaving.md)
 
+[Code Layout Alignment Sweeping](code_alignment.md)
+
 [User-Requested Performance Counters](perf_counters.md)
 
 [Preventing Optimization](#preventing-optimization)
@@ -112,6 +114,34 @@ If set, enable random interleaving of repetitions of all benchmarks. This can he
 ```bash
 $ ./benchmark --benchmark_enable_random_interleaving
 ```
+
+#### `--benchmark_code_alignment_layouts=<num_layouts>` (BENCHMARK_CODE_ALIGNMENT_LAYOUTS)
+
+Override the number of distinct code-alignment layouts executed per repetition for benchmarks using `benchmark::RunWithCodeAlignment`. Must be `0` (automatic within `min_time`) or a positive power of two (clamped to the benchmark's compiled layout count). By default (`0`), fast-running benchmarks get full coverage of all compiled layouts (16 on x86/x86-64, 64 on AArch64) and slower/tighter runs fall back to a randomly-seeded covering subset. See [Code Layout Alignment Sweeping](code_alignment.md) for details.
+
+**Default:** `0` (automatic)
+
+**Example:**
+```bash
+$ ./benchmark --benchmark_code_alignment_layouts=1 --benchmark_repetitions=16
+```
+
+#### `--benchmark_code_alignment_offset=<byte_offset>` (BENCHMARK_CODE_ALIGNMENT_OFFSET)
+
+Pin benchmarks using `benchmark::RunWithCodeAlignment` to a single padding byte offset in `[0, Range)` (must be a multiple of `Step`). Useful for profiling or reproducing a specific alignment.
+
+**Default:** `-1` (unset)
+
+**Example:**
+```bash
+$ ./benchmark --benchmark_code_alignment_offset=48
+```
+
+#### `--benchmark_code_alignment_seed=<seed>` (BENCHMARK_CODE_ALIGNMENT_SEED)
+
+Optional positive 32-bit integer seed for reproducible code-alignment layout ordering (`0` uses random seeding).
+
+**Default:** `0` (random)
 
 ### Timing and Repetition Control
 

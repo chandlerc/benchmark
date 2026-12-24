@@ -33,9 +33,22 @@ namespace benchmark {
 
 namespace internal {
 class BenchmarkInstance;
+struct CodeAlignmentRunConfig;
+struct CodeAlignmentStateAccess;
 class ThreadTimer;
 class ThreadManager;
 class PerfCountersMeasurement;
+
+BENCHMARK_EXPORT std::size_t PrepareCodeAlignmentRun(
+    State& state, std::size_t range, std::size_t step, std::size_t num_layouts,
+    std::size_t* out_layout_indices);
+BENCHMARK_EXPORT bool BeginCodeAlignmentSegment(State& state,
+                                                std::size_t segment_index,
+                                                std::size_t total_segments,
+                                                std::size_t layout_offset);
+BENCHMARK_EXPORT bool EndCodeAlignmentSegment(State& state);
+BENCHMARK_EXPORT void FinalizeCodeAlignmentRun(State& state);
+BENCHMARK_EXPORT bool BeginDisabledCodeAlignmentRun(State& state);
 }  // namespace internal
 
 class MemoryManager;
@@ -141,9 +154,10 @@ class BENCHMARK_EXPORT BENCHMARK_INTERNAL_CACHELINE_ALIGNED State {
   BENCHMARK_ALWAYS_INLINE
   IterationCount iterations() const {
     if (BENCHMARK_BUILTIN_EXPECT(!started_, false)) {
-      return 0;
+      return completed_segment_iterations_;
     }
-    return max_iterations - total_iterations_ + batch_leftover_;
+    return completed_segment_iterations_ +
+           (segment_iterations_ - total_iterations_ + batch_leftover_);
   }
 
   BENCHMARK_ALWAYS_INLINE
@@ -163,6 +177,10 @@ class BENCHMARK_EXPORT BENCHMARK_INTERNAL_CACHELINE_ALIGNED State {
   bool started_;
   bool finished_;
   internal::Skipped skipped_;
+  // Kept on the first cache line right after `skipped_` so StateIterator and
+  // State::iterations() avoid touching a second cache line on hot entry.
+  IterationCount segment_iterations_;
+  IterationCount completed_segment_iterations_;
 
   std::vector<int64_t> range_;
 
@@ -177,7 +195,9 @@ class BENCHMARK_EXPORT BENCHMARK_INTERNAL_CACHELINE_ALIGNED State {
         internal::ThreadTimer* timer, internal::ThreadManager* manager,
         internal::PerfCountersMeasurement* perf_counters_measurement,
         ProfilerManager* profiler_manager,
-        MemoryManager* memory_manager = nullptr);
+        MemoryManager* memory_manager = nullptr,
+        const internal::CodeAlignmentRunConfig* code_alignment_config =
+            nullptr);
 
   void StartKeepRunning();
   inline bool KeepRunningInternal(IterationCount n, bool is_batch);
@@ -213,7 +233,41 @@ class BENCHMARK_EXPORT BENCHMARK_INTERNAL_CACHELINE_ALIGNED State {
   bool memory_manager_active_;
   bool profiler_manager_active_;
 
+  // Cold code-alignment segmentation state (kept well after `skipped_` so hot
+  // loop fields remain on the first cache line).
+  std::size_t code_alignment_range_;
+  std::size_t code_alignment_step_;
+  std::size_t code_alignment_layouts_requested_;
+  std::size_t code_alignment_layouts_executed_;
+  int64_t code_alignment_offset_;
+  uint64_t code_alignment_seed_;
+  std::size_t code_alignment_epoch_start_;
+  std::size_t code_alignment_repetition_index_;
+  std::size_t current_segment_;
+  std::size_t total_segments_;
+  bool code_alignment_force_single_layout_;
+  bool code_alignment_used_;
+  bool in_code_alignment_segments_;
+  bool alignment_barrier_entered_;
+  bool code_alignment_paused_between_segments_;
+
+  std::size_t code_alignment_range() const { return code_alignment_range_; }
+  std::size_t code_alignment_step() const { return code_alignment_step_; }
+  std::size_t code_alignment_layouts_executed() const {
+    return code_alignment_layouts_executed_;
+  }
+  int64_t code_alignment_offset() const { return code_alignment_offset_; }
+
   friend class internal::BenchmarkInstance;
+  friend struct internal::CodeAlignmentStateAccess;
+  friend std::size_t internal::PrepareCodeAlignmentRun(State&, std::size_t,
+                                                       std::size_t, std::size_t,
+                                                       std::size_t*);
+  friend bool internal::BeginCodeAlignmentSegment(State&, std::size_t,
+                                                  std::size_t, std::size_t);
+  friend bool internal::EndCodeAlignmentSegment(State&);
+  friend void internal::FinalizeCodeAlignmentRun(State&);
+  friend bool internal::BeginDisabledCodeAlignmentRun(State&);
 };
 
 inline BENCHMARK_ALWAYS_INLINE bool State::KeepRunning() {
@@ -263,7 +317,7 @@ struct State::StateIterator {
 
   BENCHMARK_ALWAYS_INLINE
   explicit StateIterator(State* st)
-      : cached_(st->skipped() ? 0 : st->max_iterations), parent_(st) {}
+      : cached_(st->skipped() ? 0 : st->segment_iterations_), parent_(st) {}
 
  public:
   BENCHMARK_ALWAYS_INLINE

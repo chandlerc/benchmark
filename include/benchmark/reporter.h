@@ -65,6 +65,7 @@ class BENCHMARK_EXPORT BenchmarkReporter {
 
   struct BENCHMARK_EXPORT Run {
     static const int64_t no_repetition_index = -1;
+    static const int64_t no_code_alignment = -1;
     enum RunType { RT_Iteration, RT_Aggregate };
 
     Run()
@@ -83,7 +84,9 @@ class BENCHMARK_EXPORT BenchmarkReporter {
           statistics(),
           report_big_o(false),
           report_rms(false),
-          allocs_per_iter(0.0) {}
+          allocs_per_iter(0.0),
+          code_alignment_layouts(0),
+          code_alignment_offset(no_code_alignment) {}
 
     std::string benchmark_name() const;
     BenchmarkName run_name;
@@ -118,6 +121,8 @@ class BENCHMARK_EXPORT BenchmarkReporter {
     UserCounters counters;
     MemoryManager::Result memory_result;
     double allocs_per_iter;
+    int64_t code_alignment_layouts;
+    int64_t code_alignment_offset;
   };
 
   struct PerFamilyRunReports {

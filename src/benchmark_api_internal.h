@@ -12,6 +12,7 @@
 #include "benchmark/managers.h"
 #include "benchmark/reporter.h"
 #include "benchmark/sysinfo.h"
+#include "code_alignment.h"
 #include "commandlineflags.h"
 
 namespace benchmark {
@@ -48,11 +49,14 @@ class BenchmarkInstance {
     return benchmark_.threadrunner_;
   }
 
-  State Run(IterationCount iters, int thread_id, internal::ThreadTimer* timer,
-            internal::ThreadManager* manager,
-            internal::PerfCountersMeasurement* perf_counters_measurement,
-            ProfilerManager* profiler_manager,
-            MemoryManager* memory_manager = nullptr) const;
+  State Run(
+      IterationCount iters, int thread_id, internal::ThreadTimer* timer,
+      internal::ThreadManager* manager,
+      internal::PerfCountersMeasurement* perf_counters_measurement,
+      ProfilerManager* profiler_manager,
+      MemoryManager* memory_manager = nullptr,
+      const internal::CodeAlignmentRunConfig* code_alignment_config =
+          nullptr) const;
 
  private:
   BenchmarkName name_;

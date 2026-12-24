@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "benchmark_api_internal.h"
+#include "code_alignment.h"
 #include "perf_counters.h"
 #include "thread_manager.h"
 
@@ -98,16 +99,27 @@ class BenchmarkRunner {
 
   PerfCountersMeasurement* const perf_counters_measurement_ptr = nullptr;
 
+  // Code-alignment adaptive state (discovered on first run of benchmarks
+  // calling RunWithCodeAlignment; remains zero for non-aligned benchmarks).
+  size_t code_alignment_num_layouts = 0;
+  size_t code_alignment_target_layouts = 0;
+  IterationCount code_alignment_min_batch_iters = 1;
+  uint64_t code_alignment_base_seed = 0;
+  size_t code_alignment_epoch_start = 0;
+  size_t code_alignment_calibration_pass = 0;
+
   struct IterationResults {
     internal::ThreadManager::Result results;
     IterationCount iters;
     double seconds;
   };
-  IterationResults DoNIterations();
+  IterationResults DoNIterations(
+      const CodeAlignmentRunConfig* alignment_config = nullptr);
 
   MemoryManager::Result RunMemoryManager(IterationCount memory_iterations);
 
-  void RunProfilerManager(IterationCount profile_iterations);
+  void RunProfilerManager(IterationCount profile_iterations,
+                          const CodeAlignmentRunConfig* alignment_config);
 
   IterationCount PredictNumItersNeeded(const IterationResults& i) const;
 
